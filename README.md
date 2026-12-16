@@ -23,7 +23,9 @@ And for themes:
 
 There are few things that should be noted:
 *Because the updater is placed within a theme or plugin itself, it only functions when this given theme or plugin is active.
-*For plugins, the folder name should be similar as the main file initilizing your plugin. For example, ``plugin-name/plugin-name.php``. 
+*For plugins, the folder name should be similar as the main file initilizing your plugin. For example, ``plugin-name/plugin-name.php``.
+*The updater works in the admin, but also during cron and WP-CLI, so automatic updates are installed in the right folder as well.
+*SSL verification is enforced for requests to the hosts of the registered updaters only. Failed update checks are cached for at most an hour, to prevent hitting rate limits. 
 
 ### Private repositories
 Private GitHub repositories are supported by supplying a read-only access token, such as a fine-grained personal access

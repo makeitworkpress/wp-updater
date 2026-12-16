@@ -168,7 +168,7 @@ abstract class Updater {
             $repository = $this->get_repository( $url );
 
             if( ! $repository ) {
-                $this->error = new WP_Error( 'wrong', sprintf( __('WP Updater: your GitHub repository (%s) is not properly formatted. Please use https://github.com/owner/repository.', 'wp-updater'), $source ) );
+                $this->error = new WP_Error( 'wrong', sprintf( __('WP Updater: your GitHub repository (%s) is not properly formatted. Please use https://github.com/owner/repository.', 'wp-updater'), $this->get_public_url($url) ) );
                 return 'github';
             }
 
@@ -187,6 +187,42 @@ abstract class Updater {
         }
 
         return 'custom';
+
+    }
+
+    /**
+     * Returns a source url without any credentials or query arguments, so it can be safely displayed
+     *
+     * @param   array|false $url    The parsed source url
+     * @return  string              The url without credentials
+     */
+    private function get_public_url( $url ): string {
+
+        if( ! is_array($url) || empty($url['host']) ) {
+            return '';
+        }
+
+        $scheme = isset($url['scheme']) ? $url['scheme'] . '://' : '';
+        $path   = isset($url['path']) ? $url['path'] : '';
+
+        return $scheme . $url['host'] . $path;
+
+    }
+
+    /**
+     * Returns the hosts that are used by this updater, for requesting updates and downloading packages
+     *
+     * @return array The hosts
+     */
+    public function get_hosts(): array {
+
+        if( $this->platform === 'github' ) {
+            return ['api.github.com', 'github.com', 'codeload.github.com'];
+        }
+
+        $host = wp_parse_url( (string) $this->source, PHP_URL_HOST );
+
+        return $host ? [strtolower($host)] : [];
 
     }
 
@@ -274,11 +310,11 @@ abstract class Updater {
             return $args;
         }
 
-        // And only for the repository belonging to this updater
+        // And only for the repository belonging to this updater, such as /repos/owner/name/... or /owner/name/...
         $path       = isset($parsed['path']) ? $parsed['path'] : '';
-        $repository = $this->repository['owner'] . '/' . $this->repository['name'];
+        $repository = preg_quote( $this->repository['owner'], '#' ) . '/' . preg_quote( $this->repository['name'], '#' );
 
-        if( stripos( $path, $repository ) === false ) {
+        if( ! preg_match( '#^/(repos/)?' . $repository . '(\.git)?(/|$)#i', $path ) ) {
             return $args;
         }
 
@@ -312,13 +348,22 @@ abstract class Updater {
             $data = (object) $data;
         }
 
-        if( ! is_object($data) || empty($data->new_version) ) {
+        if( ! is_object($data) || empty($data->new_version) || ! is_object($transient) ) {
             return $transient;
         }
 
+        // The update may only ever apply to the theme or plugin of this updater, regardless of what a remote source returns
+        $data->slug     = $this->slug;
+        $data->plugin   = $this->type == 'plugin' ? $this->folder . '/' . $this->slug . '.php' : '';
+        $data->theme    = $this->type == 'theme' ? $this->folder : '';
+
+        if( ! isset($transient->response) || ! is_array($transient->response) ) {
+            $transient->response = [];
+        }
+
         // If we are updating a theme, the slug for the theme will be used. Otherwise, the folder + plugin file is used.
-        if( version_compare($this->version, $data->new_version, '<') ) {
-            $transient->response[ ! empty($data->plugin) ? $data->plugin : $data->slug] = $this->type == 'theme' ? (array) $data : $data;
+        if( version_compare( (string) $this->version, (string) $data->new_version, '<') ) {
+            $transient->response[ $this->type == 'plugin' ? $data->plugin : $data->theme ] = $this->type == 'theme' ? (array) $data : $data;
         }
 
         return $transient;
@@ -342,14 +387,13 @@ abstract class Updater {
 
         // Otherwise, do the remote request
         $request    = wp_remote_request( $this->source, $this->get_request_args() );
+        $body       = is_wp_error($request) ? '' : wp_remote_retrieve_body( $request );
 
-        if( is_wp_error($request) ) {
-            return false;
-        }
-
-        $body       = wp_remote_retrieve_body( $request );
-
-        if( wp_remote_retrieve_response_code( $request ) != 200 || empty($body) ) {
+        // Failed requests are cached for a shorter while, so we do not hit (rate) limits of the remote source with each check
+        if( is_wp_error($request) || wp_remote_retrieve_response_code( $request ) != 200 || empty($body) ) {
+            if( $this->get_cache_lifetime() > 0 ) {
+                set_transient( $this->transient, (object) ['new_version' => 0], min( HOUR_IN_SECONDS, $this->get_cache_lifetime() ) );
+            }
             return false;
         }
 
@@ -374,12 +418,22 @@ abstract class Updater {
 
         }
 
-        if( $data ) {
-            set_transient( $this->transient, $data, isset($this->config['cache']) ? $this->config['cache'] : 43200 );
+        // A transient without expiration would never expire, so a lifetime of 0 disables caching
+        if( $data && $this->get_cache_lifetime() > 0 ) {
+            set_transient( $this->transient, $data, $this->get_cache_lifetime() );
         }
 
         return $data;
 
+    }
+
+    /**
+     * Returns the cache lifetime for update checks
+     *
+     * @return int The lifetime in seconds
+     */
+    private function get_cache_lifetime(): int {
+        return isset($this->config['cache']) && is_numeric($this->config['cache']) ? max( 0, (int) $this->config['cache'] ) : 43200;
     }
 
     /**
