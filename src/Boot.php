@@ -44,13 +44,19 @@ class Boot {
      */
     public function __construct() {
         
-        // This script only works in admin context
-        if( ! is_admin() ) {
+        /**
+         * This script works in the admin, but also during cron and WP-CLI, where (automatic) updates are executed as well.
+         * Otherwise, updates executed there would be installed in the wrongly named folder of the downloaded package.
+         */
+        $is_cron    = function_exists('wp_doing_cron') ? wp_doing_cron() : (defined('DOING_CRON') && DOING_CRON);
+        $is_cli     = defined('WP_CLI') && WP_CLI;
+
+        if( ! is_admin() && ! $is_cron && ! $is_cli ) {
             return;
         }
         
         /**
-         * SSL is verified by default, only supports safe updates
+         * SSL is verified for the requests made to the sources of our updaters, only supporting safe updates
          */
         add_filter( 'http_request_args', [$this, 'verify_SSL'], 10, 2 );
                       
@@ -80,10 +86,19 @@ class Boot {
             'type'      => 'theme'                      // The type to update, either 'theme' or 'plugin'
         ]);
 
-        // Check for errors
+        // Check for errors, which are displayed as an admin notice and reported to developers
         $check = $this->checkConfig($config);
         if( is_wp_error($check) ) {
-            echo $check->get_error_message();
+            $message = $check->get_error_message();
+
+            if( function_exists('_doing_it_wrong') ) {
+                _doing_it_wrong( __METHOD__, esc_html($message), '' );
+            }
+
+            add_action( 'admin_notices', function() use( $message ) {
+                printf( '<div class="notice notice-error"><p>%s</p></div>', esc_html($message) );
+            } );
+
             return false;
         }     
 
@@ -108,15 +123,34 @@ class Boot {
     }
 
     /**
-     * Filters our SSL verification to true
+     * Filters our SSL verification to true, but only for requests to the hosts of our registered updaters.
+     * Other requests are left untouched, so we do not interfere with other plugins or WordPress itself.
      * 
      * @param Array $args The arguments for the http request
      * @param String $url  The url for the request
      * @return Array $args The modified arguments
      */
     public function verify_SSL( $args, $url ) {
-        $args[ 'sslverify' ] = true;
+
+        if( ! is_array($args) || ! is_string($url) ) {
+            return $args;
+        }
+
+        $host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+
+        if( ! $host ) {
+            return $args;
+        }
+
+        foreach( $this->updaters as $updater ) {
+            if( method_exists($updater, 'get_hosts') && in_array( $host, $updater->get_hosts(), true ) ) {
+                $args[ 'sslverify' ] = true;
+                break;
+            }
+        }
+
         return $args;
+
     }
     
     /**
@@ -217,15 +251,15 @@ class Boot {
      */
     private function checkConfig($config) {
         
+        if( empty($config['type']) ) {
+            return new WP_Error( 'missing', __( "You are missing what to update, either theme or plugin.", "wp-updater" ) );  
+        }      
+
         if( $config['type'] !== 'theme' && $config['type'] !== 'plugin' ) {
             return new WP_Error( 'wrong', __( "Your updater type is not theme or plugin!", "wp-updater" ) );  
         }       
         
-        if( empty($config['type']) ) {
-            return new WP_Error( 'missing', __( "You are missing what to update, either theme or plugin.", "wp-updater" ) );  
-        }      
-        
-        if( empty($config['source']) ) {
+        if( empty($config['source']) || ! is_string($config['source']) ) {
             return new WP_Error( 'missing', __( "You are missing the url where to update from.", "wp-updater" ) );
         }
         
