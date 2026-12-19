@@ -1,14 +1,12 @@
 {
     "name": "makeitworkpress/wp-updater",
-    "description": "Simple class to allow WordPress theme and plugin updates over Github or Gitlab",
+    "description": "Simple class to allow WordPress theme and plugin updates over GitHub, GitLab or custom sources",
     "license": "GPL",
     "require": {
         "php": ">=7.1"
     },
     "autoload": {
-        "psr-4": {
-            "MakeitWorkPress\\WP_Updater\\": "src"
-        }
+        "classmap": ["src/"]
     },
     "homepage": "https://github.com/makeitworkpress/wp-updater",
     "authors": [ 

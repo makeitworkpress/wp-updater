@@ -121,6 +121,7 @@ class Plugin_Updater extends Updater {
         $response                   = new stdClass();
         $response->author           = $this->plugin['author'];
         $response->author_profile   = $this->plugin['author_url'];
+        $response->homepage         = $this->plugin['url'];
         $response->name             = $this->plugin['name'];
         $response->sections         = ['description' => $this->plugin['description']];
         $response->slug             = $this->slug;
