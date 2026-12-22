@@ -456,10 +456,7 @@ abstract class Updater {
 
         // Failed requests are cached for a shorter while, so we do not hit (rate) limits of the remote source with each check
         if( is_wp_error($request) || wp_remote_retrieve_response_code( $request ) != 200 || empty($body) ) {
-            if( $this->get_cache_lifetime() > 0 ) {
-                set_transient( $this->transient, (object) ['new_version' => 0], min( HOUR_IN_SECONDS, $this->get_cache_lifetime() ) );
-            }
-            return false;
+            return $this->failed_check();
         }
 
         /**
@@ -472,7 +469,11 @@ abstract class Updater {
              */
             case 'github':
             case 'gitlab':
-                $data = $this->format_tags_response( $this->get_all_tags($request) );
+                $tags = $this->get_all_tags($request);
+                if( $tags === null ) {
+                    return $this->failed_check();
+                }
+                $data = $this->format_tags_response( $tags );
                 break;
 
             /**
@@ -491,6 +492,18 @@ abstract class Updater {
 
         return $data;
 
+    }
+
+    /**
+     * Avoid caching a failed or incomplete check for the full update interval.
+     *
+     * @return false
+     */
+    private function failed_check() {
+        if( $this->get_cache_lifetime() > 0 ) {
+            set_transient( $this->transient, (object) ['new_version' => 0], min( HOUR_IN_SECONDS, $this->get_cache_lifetime() ) );
+        }
+        return false;
     }
 
     /**
@@ -533,12 +546,14 @@ abstract class Updater {
      * The tags api of GitHub orders tags by name and not by version, so the most recent version could be on any page.
      *
      * @param   array   $request    The response of the request for the first page
-     * @return  array               The tags
+     * @return  array|null          The tags, or null if a page failed
      */
-    private function get_all_tags( $request ): array {
+    private function get_all_tags( $request ): ?array {
 
         $tags = json_decode( wp_remote_retrieve_body($request) );
-        $tags = is_array($tags) ? $tags : [];
+        if( ! is_array($tags) ) {
+            return null;
+        }
 
         // Pages are requested through our own source, so private repositories stay authorized. Limited to 10 pages (1000 tags).
         for( $page = 2; $page <= 10 && $this->has_next_page($request); $page++ ) {
@@ -546,12 +561,16 @@ abstract class Updater {
             $request = wp_remote_request( add_query_arg( 'page', $page, $this->source ), $this->get_request_args() );
 
             if( is_wp_error($request) || wp_remote_retrieve_response_code($request) != 200 ) {
-                break;
+                return null;
             }
 
             $more = json_decode( wp_remote_retrieve_body($request) );
 
-            if( ! is_array($more) || ! $more ) {
+            if( ! is_array($more) ) {
+                return null;
+            }
+
+            if( ! $more ) {
                 break;
             }
 
